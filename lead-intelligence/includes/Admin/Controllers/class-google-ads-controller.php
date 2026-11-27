@@ -23,6 +23,7 @@ class GoogleAdsController {
         $custom_to        = isset($_GET['to']) ? sanitize_text_field(wp_unslash($_GET['to'])) : '';
         $search_term      = isset($_GET['s']) ? sanitize_text_field(wp_unslash($_GET['s'])) : '';
         $filter_status    = isset($_GET['status']) ? sanitize_text_field(wp_unslash($_GET['status'])) : '';
+        $filter_utm       = isset($_GET['utm']) ? sanitize_text_field(wp_unslash($_GET['utm'])) : '';
         $has_custom_dates = (!empty($custom_from) || !empty($custom_to));
         $is_period_fixed  = !empty($_GET['li_explicit_period']);
 
@@ -94,16 +95,54 @@ class GoogleAdsController {
             $params[] = $date_end;
         }
 
-        // Métricas Globais do Canal no Período
-        $where_metrics_sql = implode(' AND ', $where_conditions);
+        // Expressão SQL segura (sem %) para extrair a UTM efetiva (coluna utm_source ou fallback na query da pagina_origem)
+        $utm_sql_expr = "CASE WHEN utm_source IS NOT NULL AND TRIM(utm_source) != '' THEN TRIM(utm_source) WHEN pagina_origem IS NOT NULL AND LOCATE('utm_source=', pagina_origem) > 0 THEN TRIM(SUBSTRING_INDEX(SUBSTRING_INDEX(pagina_origem, 'utm_source=', -1), '&', 1)) ELSE '' END";
+
+        // Resumo de Leads por UTM no Período (antes do filtro específico de UTM, para manter todas as opções visíveis)
+        $where_period_sql = implode(' AND ', $where_conditions);
+        $utm_breakdown_query = "SELECT 
+            ({$utm_sql_expr}) AS utm_key,
+            COUNT(*) AS total,
+            SUM(CASE WHEN (qualificacao_status = 'qualificado' OR etapa_funil LIKE '%%venda%%' OR etapa_funil LIKE '%%matr%%') THEN 1 ELSE 0 END) AS vendas
+            FROM {$table}
+            WHERE {$where_period_sql}
+            GROUP BY utm_key
+            ORDER BY total DESC, utm_key ASC";
+        $utm_breakdown = !empty($params)
+            ? $wpdb->get_results($wpdb->prepare($utm_breakdown_query, $params))
+            : $wpdb->get_results(str_replace('%%', '%', $utm_breakdown_query));
+        $utm_breakdown = is_array($utm_breakdown) ? $utm_breakdown : [];
+
+        $total_period_all_utms = 0;
+        foreach ($utm_breakdown as $ub) {
+            $total_period_all_utms += (int) $ub->total;
+        }
+
+        // Condições de Métricas (incluindo filtro de UTM quando selecionado)
+        $metrics_where  = $where_conditions;
+        $metrics_params = $params;
+
+        if ($filter_utm !== '') {
+            if ($filter_utm === '__sem_utm__') {
+                $metrics_where[] = "({$utm_sql_expr}) = ''";
+            } else {
+                $metrics_where[] = "({$utm_sql_expr}) = %s";
+                $metrics_params[] = $filter_utm;
+            }
+        }
+
+        // Métricas Globais do Canal no Período (ou da UTM filtrada)
+        $where_metrics_sql = implode(' AND ', $metrics_where);
         $metrics_query = "SELECT 
             COUNT(*) as total,
-            SUM(CASE WHEN (qualificacao_status = 'qualificado' OR etapa_funil LIKE '%venda%' OR etapa_funil LIKE '%matr%') THEN 1 ELSE 0 END) as qualificados,
+            SUM(CASE WHEN (qualificacao_status = 'qualificado' OR etapa_funil LIKE '%%venda%%' OR etapa_funil LIKE '%%matr%%') THEN 1 ELSE 0 END) as qualificados,
             SUM(CASE WHEN qualificacao_status = 'nao_qualificado' THEN 1 ELSE 0 END) as desqualificados,
             SUM(CASE WHEN qualificacao_status = 'pendente' THEN 1 ELSE 0 END) as pendentes
             FROM {$table} WHERE {$where_metrics_sql}";
 
-        $metrics = !empty($params) ? $wpdb->get_row($wpdb->prepare($metrics_query, $params)) : $wpdb->get_row($metrics_query);
+        $metrics = !empty($metrics_params)
+            ? $wpdb->get_row($wpdb->prepare($metrics_query, $metrics_params))
+            : $wpdb->get_row(str_replace('%%', '%', $metrics_query));
 
         $total_leads = $metrics ? (int) $metrics->total : 0;
         $vendas      = $metrics ? (int) $metrics->qualificados : 0;
@@ -112,8 +151,8 @@ class GoogleAdsController {
         $taxa        = $total_leads > 0 ? round(($vendas / $total_leads) * 100, 1) : 0;
 
         // Filtros Adicionais para Listagem de Leads (Busca e Status)
-        $list_where = $where_conditions;
-        $list_params = $params;
+        $list_where = $metrics_where;
+        $list_params = $metrics_params;
 
         if (!empty($search_term)) {
             $like = '%' . $wpdb->esc_like(trim($search_term)) . '%';
@@ -140,6 +179,11 @@ class GoogleAdsController {
         }
 
         $list_sql = implode(' AND ', $list_where);
+        $count_query = "SELECT COUNT(*) FROM {$table} WHERE {$list_sql}";
+        $total_filtered = !empty($list_params)
+            ? (int) $wpdb->get_var($wpdb->prepare($count_query, $list_params))
+            : (int) $wpdb->get_var($count_query);
+
         $query_leads = "SELECT * FROM {$table} WHERE {$list_sql} ORDER BY id DESC LIMIT 150";
         $leads = !empty($list_params) ? $wpdb->get_results($wpdb->prepare($query_leads, $list_params)) : $wpdb->get_results($query_leads);
         $leads = is_array($leads) ? $leads : [];
@@ -260,7 +304,13 @@ class GoogleAdsController {
                 <div class="li-metric-card" style="border-left: 4px solid #4285F4;">
                     <span class="li-metric-label">Leads Google Ads</span>
                     <span class="li-metric-value" style="color: #4285F4;"><?php echo number_format_i18n($total_leads); ?></span>
-                    <span class="li-metric-sub">Captação no período</span>
+                    <span class="li-metric-sub">
+                        <?php if ($filter_utm !== ''): ?>
+                            UTM: <strong><?php echo esc_html($filter_utm === '__sem_utm__' ? 'Sem UTM' : $filter_utm); ?></strong>
+                        <?php else: ?>
+                            Captação no período
+                        <?php endif; ?>
+                    </span>
                 </div>
                 <div class="li-metric-card li-card-success" style="border-left: 4px solid #10b981;">
                     <span class="li-metric-label">Vendas / Matrículas</span>
@@ -317,7 +367,7 @@ class GoogleAdsController {
                                 'custom'    => 'Personalizado'
                             ];
                             foreach ($periods as $k => $label): ?>
-                                <a href="<?php echo esc_url(add_query_arg(['periodo' => $k, 's' => $search_term, 'status' => $filter_status, 'li_explicit_period' => 1], remove_query_arg(['from', 'to']))); ?>" 
+                                <a href="<?php echo esc_url(add_query_arg(['periodo' => $k, 's' => $search_term, 'status' => $filter_status, 'utm' => $filter_utm, 'li_explicit_period' => 1], remove_query_arg(['from', 'to']))); ?>" 
                                    class="button-link" 
                                    style="padding: 4px 10px; font-size: 12px; font-weight: 600; text-decoration: none; border-radius: 4px; <?php echo $periodo === $k ? 'background: #0073aa; color: #fff;' : 'color: #334155;'; ?>">
                                     <?php echo esc_html($label); ?>
@@ -340,10 +390,36 @@ class GoogleAdsController {
                         </div>
                     <?php endif; ?>
 
+                    <!-- Seletor de UTM -->
+                    <div style="min-width: 210px;">
+                        <label style="display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; color: #64748b; margin-bottom: 6px;">Filtrar por UTM</label>
+                        <select name="utm" onchange="this.form.submit()" style="width: 100%; height: 32px; font-size: 13px; border-radius: 4px;">
+                            <option value="">Todas as UTMs (<?php echo number_format_i18n($total_period_all_utms); ?>)</option>
+                            <?php
+                            $selected_utm_in_list = ($filter_utm === '');
+                            foreach ($utm_breakdown as $ub):
+                                $ub_val = ($ub->utm_key === '') ? '__sem_utm__' : $ub->utm_key;
+                                $ub_label = ($ub->utm_key === '') ? 'Sem UTM' : $ub->utm_key;
+                                if ($filter_utm === $ub_val) {
+                                    $selected_utm_in_list = true;
+                                }
+                            ?>
+                                <option value="<?php echo esc_attr($ub_val); ?>" <?php selected($filter_utm, $ub_val); ?>>
+                                    <?php echo esc_html($ub_label); ?> (<?php echo number_format_i18n((int) $ub->total); ?>)
+                                </option>
+                            <?php endforeach; ?>
+                            <?php if (!$selected_utm_in_list): ?>
+                                <option value="<?php echo esc_attr($filter_utm); ?>" selected="selected">
+                                    <?php echo esc_html($filter_utm === '__sem_utm__' ? 'Sem UTM' : $filter_utm); ?> (0)
+                                </option>
+                            <?php endif; ?>
+                        </select>
+                    </div>
+
                     <!-- Campo de Busca -->
                     <div style="flex: 1 1 200px;">
                         <label style="display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; color: #64748b; margin-bottom: 6px;">Pesquisar</label>
-                        <input type="text" name="s" value="<?php echo esc_attr($search_term); ?>" placeholder="Buscar por nome, telefone, Lead ID ou instância..." style="width: 100%; height: 32px; font-size: 13px;">
+                        <input type="text" name="s" value="<?php echo esc_attr($search_term); ?>" placeholder="Buscar por nome, telefone, Lead ID, UTM ou instância..." style="width: 100%; height: 32px; font-size: 13px;">
                     </div>
 
                     <!-- Botões -->
@@ -356,6 +432,54 @@ class GoogleAdsController {
                         </a>
                     </div>
                 </form>
+
+                <?php
+                $base_utm_args = [
+                    'page'               => 'lead-intelligence-google',
+                    'periodo'            => $periodo,
+                    's'                  => $search_term,
+                    'status'             => $filter_status,
+                    'li_explicit_period' => 1,
+                ];
+                if ($periodo === 'custom') {
+                    $base_utm_args['from'] = $input_from;
+                    $base_utm_args['to']   = $input_to;
+                }
+                ?>
+                <?php if (!empty($utm_breakdown)): ?>
+                    <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid #e2e8f0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                        <span style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #64748b; margin-right: 4px;">
+                            📊 Leads por UTM:
+                        </span>
+                        <?php
+                        $all_utm_url = add_query_arg(array_merge($base_utm_args, ['utm' => '']), admin_url('admin.php'));
+                        ?>
+                        <a href="<?php echo esc_url($all_utm_url); ?>"
+                           style="display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; text-decoration: none; border: 1px solid <?php echo $filter_utm === '' ? '#0284c7' : '#cbd5e1'; ?>; background: <?php echo $filter_utm === '' ? '#0284c7' : '#f8fafc'; ?>; color: <?php echo $filter_utm === '' ? '#fff' : '#334155'; ?>;">
+                            Todas
+                            <span style="background: <?php echo $filter_utm === '' ? 'rgba(255,255,255,0.22)' : '#e2e8f0'; ?>; color: <?php echo $filter_utm === '' ? '#fff' : '#0f172a'; ?>; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 700;">
+                                <?php echo number_format_i18n($total_period_all_utms); ?>
+                            </span>
+                        </a>
+                        <?php foreach ($utm_breakdown as $ub):
+                            $ub_val   = ($ub->utm_key === '') ? '__sem_utm__' : $ub->utm_key;
+                            $ub_label = ($ub->utm_key === '') ? 'Sem UTM' : $ub->utm_key;
+                            $ub_count = (int) $ub->total;
+                            $ub_pct   = $total_period_all_utms > 0 ? round(($ub_count / $total_period_all_utms) * 100, 1) : 0;
+                            $is_active_utm = ($filter_utm === $ub_val);
+                            $ub_url   = add_query_arg(array_merge($base_utm_args, ['utm' => $ub_val]), admin_url('admin.php'));
+                        ?>
+                            <a href="<?php echo esc_url($ub_url); ?>"
+                               title="Filtrar leads da UTM <?php echo esc_attr($ub_label); ?> (<?php echo esc_attr($ub_count); ?> leads &bull; <?php echo esc_attr($ub_pct); ?>%)"
+                               style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; text-decoration: none; border: 1px solid <?php echo $is_active_utm ? '#0369a1' : '#bae6fd'; ?>; background: <?php echo $is_active_utm ? '#0369a1' : '#f0f9ff'; ?>; color: <?php echo $is_active_utm ? '#fff' : '#0369a1'; ?>;">
+                                <span><?php echo esc_html($ub_label); ?></span>
+                                <span style="background: <?php echo $is_active_utm ? 'rgba(255,255,255,0.22)' : '#e0f2fe'; ?>; color: <?php echo $is_active_utm ? '#fff' : '#0c4a6e'; ?>; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 700;">
+                                    <?php echo number_format_i18n($ub_count); ?> (<?php echo esc_html($ub_pct); ?>%)
+                                </span>
+                            </a>
+                        <?php endforeach; ?>
+                    </div>
+                <?php endif; ?>
             </div>
 
             <?php if (!empty($campanhas_custos)): ?>
@@ -425,7 +549,13 @@ class GoogleAdsController {
                         <p class="li-card-desc" style="margin: 2px 0 0; font-size: 12px;">Contatos identificados com origem de Rede de Pesquisa, Display ou campanhas Google.</p>
                     </div>
                     <span class="li-badge" style="background: rgba(66, 133, 244, 0.15); color: #1a73e8; font-weight: 700;">
-                        <?php echo count($leads); ?> leads exibidos
+                        <?php
+                        if ($total_filtered > count($leads)) {
+                            echo esc_html('Exibindo ' . number_format_i18n(count($leads)) . ' de ' . number_format_i18n($total_filtered) . ' leads');
+                        } else {
+                            echo esc_html(number_format_i18n($total_filtered) . ' leads exibidos');
+                        }
+                        ?>
                     </span>
                 </div>
 
@@ -536,11 +666,13 @@ class GoogleAdsController {
                                     </td>
                                     <td>
                                         <?php if (!empty($source_display)): ?>
-                                            <code style="background: #e0f2fe; color: #0369a1; padding: 3px 7px; border-radius: 4px; font-size: 11px; font-weight: 600; display: inline-block;">
-                                                <?php echo esc_html($source_display); ?>
-                                            </code>
+                                            <a href="<?php echo esc_url(add_query_arg(array_merge($base_utm_args, ['utm' => $source_display]), admin_url('admin.php'))); ?>" title="Clique para filtrar por esta UTM" style="text-decoration: none;">
+                                                <code style="background: #e0f2fe; color: #0369a1; padding: 3px 7px; border-radius: 4px; font-size: 11px; font-weight: 600; display: inline-block; cursor: pointer;">
+                                                    <?php echo esc_html($source_display); ?>
+                                                </code>
+                                            </a>
                                         <?php else: ?>
-                                            <span style="color: #94a3b8; font-size: 11px; font-style: italic;">Sem UTM</span>
+                                            <a href="<?php echo esc_url(add_query_arg(array_merge($base_utm_args, ['utm' => '__sem_utm__']), admin_url('admin.php'))); ?>" title="Clique para filtrar leads sem UTM" style="color: #94a3b8; font-size: 11px; font-style: italic; text-decoration: none;">Sem UTM</a>
                                         <?php endif; ?>
                                     </td>
                                     <td style="text-align: center;">
