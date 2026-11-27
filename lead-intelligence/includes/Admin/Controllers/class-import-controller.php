@@ -111,8 +111,9 @@ class ImportController {
             exit;
         }
 
-        // 3. Salvar Configurações da Planilha ou Sincronizar Agora
-        if (isset($_POST['li_save_google_sync']) || isset($_POST['li_run_google_sync_now'])) {
+        // 3. Salvar Configurações da Planilha ou Sincronizar Agora (somente na página de Importação)
+        $current_admin_page = isset($_GET['page']) ? sanitize_text_field(wp_unslash($_GET['page'])) : '';
+        if ($current_admin_page === 'lead-intelligence-import' && (isset($_POST['li_save_google_sync']) || isset($_POST['li_run_google_sync_now']))) {
             check_admin_referer('li_google_sync_verify', 'li_nonce');
 
             $source_channel = isset($_POST['source_channel']) && $_POST['source_channel'] === 'meta_ads' ? 'meta_ads' : 'google_ads';

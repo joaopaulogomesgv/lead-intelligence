@@ -197,7 +197,7 @@ class GoogleAdsController {
             $sync_feedback = \LeadIntelligence\GoogleAds\GoogleAdsClient::sync_campaign_costs();
         }
 
-        if (isset($_POST['li_run_google_sync_now'])) {
+        if (isset($_POST['li_gads_run_sheets_sync'])) {
             $nonce_valid = isset($_POST['li_nonce']) && wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['li_nonce'])), 'li_gads_sync_now_verify');
             if (!$nonce_valid && !current_user_can('manage_options')) {
                 wp_die(__('Permissão negada ou sessão expirada. Recarregue a página e tente novamente.', 'lead-intelligence'));
@@ -257,7 +257,7 @@ class GoogleAdsController {
                     <?php if ($has_gsheet_configured): ?>
                         <form method="post" action="" style="display: inline;">
                             <?php wp_nonce_field('li_gads_sync_now_verify', 'li_nonce'); ?>
-                            <button type="submit" name="li_run_google_sync_now" value="1" class="button button-primary" style="display: inline-flex; align-items: center; gap: 6px; background: #059669; border-color: #047857;" title="Puxa os status atualizados diretamente da sua planilha Google Sheets">
+                            <button type="submit" name="li_gads_run_sheets_sync" value="1" class="button button-primary" style="display: inline-flex; align-items: center; gap: 6px; background: #059669; border-color: #047857;" title="Puxa os status atualizados diretamente da sua planilha Google Sheets">
                                 <span class="dashicons dashicons-update"></span> Sincronizar Google Sheets
                             </button>
                         </form>
