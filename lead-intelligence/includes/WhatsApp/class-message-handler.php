@@ -527,22 +527,74 @@ class MessageHandler {
                 return;
             }
 
+            $lead_nome_val  = $saved_lead->nome ?? '';
+            $lead_email_val = $saved_lead->email ?? '';
+            $lead_tel_norm  = $saved_lead->telefone_normalizado ?: PhoneNormalizer::normalize($saved_lead->telefone ?? '');
+            $lead_tel_e164  = !empty($lead_tel_norm) ? ('+' . ltrim($lead_tel_norm, '+')) : ($saved_lead->telefone ?? '');
+            $lead_tel_fmt   = PhoneNormalizer::format_display($lead_tel_norm ?: ($saved_lead->telefone ?? ''));
+            $lead_curso_val = $saved_lead->tipo_curso ?? '';
+            $lead_area_val  = $saved_lead->area_interesse ?? '';
+            $polo_label_val = $polo_info['nome'] ?? ($saved_lead->polo ?? 'WhatsApp WABA');
+
+            // Formato universal compatível simultaneamente com:
+            // 1. Google Ads Lead Form (user_column_data: FULL_NAME, PHONE_NUMBER, EMAIL)
+            // 2. Elementor Pro Webhook (Nome, Telefone, WhatsApp, Email, Curso, form_name, form_id)
+            // 3. Lead Intelligence Relay (_lead_intelligence + chaves normalizadas)
+            $user_column_data = [
+                [
+                    'column_name'  => 'Full Name',
+                    'string_value' => $lead_nome_val,
+                    'column_id'    => 'FULL_NAME',
+                ],
+                [
+                    'column_name'  => 'User Phone',
+                    'string_value' => $lead_tel_e164,
+                    'column_id'    => 'PHONE_NUMBER',
+                ],
+                [
+                    'column_name'  => 'User Email',
+                    'string_value' => $lead_email_val,
+                    'column_id'    => 'EMAIL',
+                ],
+            ];
+            if (!empty($lead_curso_val)) {
+                $user_column_data[] = [
+                    'column_name'  => 'Curso',
+                    'string_value' => $lead_curso_val,
+                    'column_id'    => 'COURSE',
+                ];
+            }
+
             $wa_lead_payload = [
                 'canal_identificado'   => 'WhatsApp Cloud WABA',
                 '_relay_source'        => 'lead_intelligence_whatsapp_waba_relay',
                 'evento'               => $is_new_lead ? 'whatsapp_new_lead' : ($is_first_whatsapp_contact ? 'whatsapp_first_contact' : 'whatsapp_message'),
                 'is_new_lead'          => (bool) $is_new_lead,
+                'is_test'              => false,
+                'api_version'          => '1.0',
                 'lead_id'              => (int) $lead_id,
-                'nome'                 => $saved_lead->nome ?? '',
-                'email'                => $saved_lead->email ?? '',
-                'telefone'             => $saved_lead->telefone ?? '',
-                'telefone_normalizado' => $saved_lead->telefone_normalizado ?? '',
-                'telefone_formatado'   => PhoneNormalizer::format_display($saved_lead->telefone_normalizado ?: ($saved_lead->telefone ?? '')),
-                'polo'                 => $polo_info['nome'] ?? ($saved_lead->polo ?? ''),
+                'form_id'              => 'whatsapp_waba_' . $phone_number_id,
+                'form_name'            => $polo_label_val,
+                // Chaves compatíveis com Elementor Pro Webhook
+                'Nome'                 => $lead_nome_val,
+                'Telefone'             => $lead_tel_fmt,
+                'WhatsApp'             => $lead_tel_e164,
+                'Email'                => $lead_email_val,
+                'Curso'                => $lead_curso_val,
+                'Area'                 => $lead_area_val,
+                // Chaves compatíveis com Google Ads Lead Form
+                'user_column_data'     => $user_column_data,
+                // Chaves padronizadas Lead Intelligence / n8n
+                'nome'                 => $lead_nome_val,
+                'email'                => $lead_email_val,
+                'telefone'             => $lead_tel_e164,
+                'telefone_normalizado' => $lead_tel_norm,
+                'telefone_formatado'   => $lead_tel_fmt,
+                'polo'                 => $polo_label_val,
                 'waba_phone_number_id' => (string) $phone_number_id,
                 'waba_display_phone'   => (string) ($polo_info['display_phone'] ?: $display_phone),
-                'tipo_curso'           => $saved_lead->tipo_curso ?? '',
-                'area_interesse'       => $saved_lead->area_interesse ?? '',
+                'tipo_curso'           => $lead_curso_val,
+                'area_interesse'       => $lead_area_val,
                 'mensagem'             => (string) $message_body,
                 'utm_source'           => $saved_lead->utm_source ?? 'meta_ads',
                 'utm_medium'           => $saved_lead->utm_medium ?? 'whatsapp',
