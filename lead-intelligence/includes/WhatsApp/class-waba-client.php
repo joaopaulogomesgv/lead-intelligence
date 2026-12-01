@@ -50,7 +50,7 @@ class WabaClient {
             ];
         }
 
-        $url = "https://graph.facebook.com/{$version}/{$waba_id}/subscribed_apps?subscribed_fields=messages";
+        $url = "https://graph.facebook.com/{$version}/{$waba_id}/subscribed_apps";
 
         $response = wp_remote_post($url, [
             'headers' => [
