@@ -200,9 +200,12 @@ class Settings {
         $display_phone   = sanitize_text_field(wp_unslash($_POST['polo_display_phone'] ?? ''));
         $waba_id         = sanitize_text_field(wp_unslash($_POST['polo_waba_id'] ?? ''));
         $access_token    = sanitize_text_field(wp_unslash($_POST['polo_access_token'] ?? ''));
-        $status          = sanitize_text_field(wp_unslash($_POST['polo_status'] ?? 'ativo'));
-        $is_default      = isset($_POST['polo_is_default']) ? 1 : 0;
-        $edit_id         = sanitize_key(wp_unslash($_POST['polo_id'] ?? ''));
+        $status                = sanitize_text_field(wp_unslash($_POST['polo_status'] ?? 'ativo'));
+        $is_default            = isset($_POST['polo_is_default']) ? 1 : 0;
+        $enable_webhook_relay  = isset($_POST['polo_enable_webhook_relay']) ? 1 : 0;
+        $webhook_relay_url     = esc_url_raw(trim(wp_unslash($_POST['polo_webhook_relay_url'] ?? '')));
+        $webhook_relay_trigger = sanitize_text_field(wp_unslash($_POST['polo_webhook_relay_trigger'] ?? 'new_lead'));
+        $edit_id               = sanitize_key(wp_unslash($_POST['polo_id'] ?? ''));
 
         if (empty($nome)) {
             add_settings_error('li_messages', 'li_polo_err', 'O Nome do Polo / Unidade é obrigatório.', 'error');
@@ -214,14 +217,17 @@ class Settings {
         }
 
         PoloRepository::save([
-            'id'              => $edit_id,
-            'nome'            => $nome,
-            'phone_number_id' => $phone_number_id,
-            'display_phone'   => $display_phone,
-            'waba_id'         => $waba_id,
-            'access_token'    => $access_token,
-            'status'          => $status,
-            'is_default'      => $is_default,
+            'id'                    => $edit_id,
+            'nome'                  => $nome,
+            'phone_number_id'       => $phone_number_id,
+            'display_phone'         => $display_phone,
+            'waba_id'               => $waba_id,
+            'access_token'          => $access_token,
+            'status'                => $status,
+            'is_default'            => $is_default,
+            'enable_webhook_relay'  => $enable_webhook_relay,
+            'webhook_relay_url'     => $webhook_relay_url,
+            'webhook_relay_trigger' => $webhook_relay_trigger,
         ]);
 
         Logger::info('Polos', "Número/Polo {$nome} ({$phone_number_id}) salvo com sucesso.");
@@ -849,6 +855,43 @@ class Settings {
                             </td>
                         </tr>
                         <tr>
+                            <th scope="row">Retransmissão para Webhook (Lead)</th>
+                            <td>
+                                <?php
+                                $relay_enabled = !empty($edit_polo['enable_webhook_relay']);
+                                $global_relay_url = $curr_settings['webhook_relay_target_url'] ?? '';
+                                $polo_relay_url   = $edit_polo['webhook_relay_url'] ?? '';
+                                $polo_relay_trig  = $edit_polo['webhook_relay_trigger'] ?? 'new_lead';
+                                ?>
+                                <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; color: #0f172a;">
+                                    <input type="checkbox" id="polo_enable_webhook_relay" name="polo_enable_webhook_relay" value="1" <?php checked($relay_enabled); ?> onchange="document.getElementById('li-polo-relay-options').style.display = this.checked ? 'block' : 'none';">
+                                    <span>🔁 Redirecionar leads que chegarem neste número WABA para Webhook (formato de lead)</span>
+                                </label>
+                                <p class="description">Quando marcado, todo novo lead capturado neste número será salvo no Lead Intelligence e retransmitido automaticamente para o webhook (n8n / CRM), no mesmo formato do Relay de formulários.</p>
+
+                                <div id="li-polo-relay-options" style="margin-top: 12px; padding: 14px 16px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; display: <?php echo $relay_enabled ? 'block' : 'none'; ?>;">
+                                    <div style="margin-bottom: 12px;">
+                                        <label for="polo_webhook_relay_url" style="display: block; font-weight: 600; font-size: 12px; color: #1e293b; margin-bottom: 4px;">
+                                            URL do Webhook de Destino (Opcional — exclusivo deste número)
+                                        </label>
+                                        <input type="url" id="polo_webhook_relay_url" name="polo_webhook_relay_url" value="<?php echo esc_attr($polo_relay_url); ?>" class="large-text" placeholder="<?php echo esc_attr($global_relay_url ?: 'https://n8n.seu-dominio.com/webhook/...'); ?>">
+                                        <p class="description" style="margin-top: 4px;">
+                                            Deixe em branco para usar automaticamente a URL global do Relay<?php echo !empty($global_relay_url) ? ' (<code>' . esc_html($global_relay_url) . '</code>)' : ''; ?>, ou informe uma URL específica apenas para este número.
+                                        </p>
+                                    </div>
+                                    <div>
+                                        <label for="polo_webhook_relay_trigger" style="display: block; font-weight: 600; font-size: 12px; color: #1e293b; margin-bottom: 4px;">
+                                            Quando disparar o Webhook
+                                        </label>
+                                        <select id="polo_webhook_relay_trigger" name="polo_webhook_relay_trigger">
+                                            <option value="new_lead" <?php selected($polo_relay_trig, 'new_lead'); ?>>✨ Apenas na 1ª mensagem (Novo Lead — Recomendado)</option>
+                                            <option value="all_messages" <?php selected($polo_relay_trig, 'all_messages'); ?>>💬 Em todas as mensagens recebidas deste contato</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            </td>
+                        </tr>
+                        <tr>
                             <th scope="row"><label for="polo_status">Status</label></th>
                             <td>
                                 <select id="polo_status" name="polo_status">
@@ -989,6 +1032,16 @@ class Settings {
                                         <strong style="font-size: 14px; color: #0f172a;"><?php echo esc_html($p['nome']); ?></strong>
                                         <?php if (!empty($p['waba_id'])): ?>
                                             <div style="font-size: 11px; color: #64748b;">WABA: <?php echo esc_html($p['waba_id']); ?></div>
+                                        <?php endif; ?>
+                                        <?php if (!empty($p['enable_webhook_relay'])): ?>
+                                            <?php
+                                            $disp_relay_url = !empty($p['webhook_relay_url']) ? $p['webhook_relay_url'] : ($settings_current['webhook_relay_target_url'] ?? 'URL Global');
+                                            ?>
+                                            <div style="margin-top: 4px;">
+                                                <span class="li-badge" style="background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px;" title="Retransmissão automática para: <?php echo esc_attr($disp_relay_url); ?>">
+                                                    🔁 Webhook Relay Ativo
+                                                </span>
+                                            </div>
                                         <?php endif; ?>
                                     </td>
                                     <td>

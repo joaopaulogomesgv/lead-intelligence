@@ -138,6 +138,9 @@ class PoloRepository {
         $access_token = sanitize_text_field($data['access_token'] ?? '');
         $status = (!empty($data['status']) && $data['status'] === 'inativo') ? 'inativo' : 'ativo';
         $is_default = !empty($data['is_default']) ? 1 : 0;
+        $enable_webhook_relay = !empty($data['enable_webhook_relay']) ? 1 : 0;
+        $webhook_relay_url = !empty($data['webhook_relay_url']) ? esc_url_raw(trim($data['webhook_relay_url'])) : '';
+        $webhook_relay_trigger = (!empty($data['webhook_relay_trigger']) && $data['webhook_relay_trigger'] === 'all_messages') ? 'all_messages' : 'new_lead';
 
         // Se o token vier mascarado e estiver editando, preserva o anterior
         if (!empty($data['id']) && (strpos($access_token, '••••') !== false || empty($access_token))) {
@@ -158,15 +161,18 @@ class PoloRepository {
         $now = current_time('mysql');
 
         $polo_record = [
-            'id'              => $id,
-            'nome'            => $nome,
-            'phone_number_id' => $phone_number_id,
-            'display_phone'   => $display_phone,
-            'waba_id'         => $waba_id,
-            'access_token'    => $access_token,
-            'status'          => $status,
-            'is_default'      => $is_default,
-            'updated_at'      => $now,
+            'id'                    => $id,
+            'nome'                  => $nome,
+            'phone_number_id'       => $phone_number_id,
+            'display_phone'         => $display_phone,
+            'waba_id'               => $waba_id,
+            'access_token'          => $access_token,
+            'status'                => $status,
+            'is_default'            => $is_default,
+            'enable_webhook_relay'  => $enable_webhook_relay,
+            'webhook_relay_url'     => $webhook_relay_url,
+            'webhook_relay_trigger' => $webhook_relay_trigger,
+            'updated_at'            => $now,
         ];
 
         // Atualiza se já existir

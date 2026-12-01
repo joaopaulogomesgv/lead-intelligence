@@ -304,9 +304,9 @@ class InboundRelay {
             'status'               => $saved_lead ? ($saved_lead->status ?? 'novo') : 'novo',
             'etapa_funil'          => $saved_lead ? ($saved_lead->etapa_funil ?? '') : 'Formulário Enviado',
             'qualificacao_status'  => $saved_lead ? ($saved_lead->qualificacao_status ?? 'pendente') : 'pendente',
-            'canal_identificado'   => 'Google Ads Lead Form',
+            'canal_identificado'   => !empty($original_payload['canal_identificado']) ? $original_payload['canal_identificado'] : 'Google Ads Lead Form',
             'created_at'           => current_time('mysql'),
-            'source'               => 'lead_intelligence_inbound_relay',
+            'source'               => !empty($original_payload['_relay_source']) ? $original_payload['_relay_source'] : 'lead_intelligence_inbound_relay',
         ];
 
         // Disponibiliza as UTMs e dados limpos diretamente na raiz do JSON para nós do n8n

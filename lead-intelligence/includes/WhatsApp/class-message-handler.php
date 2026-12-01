@@ -209,9 +209,12 @@ class MessageHandler {
         // Procura lead existente no banco próprio pelo telefone normalizado
         $lead = LeadRepository::find_by_phone($phone_norm);
         $lead_id = 0;
+        $is_new_lead = false;
+        $is_first_whatsapp_contact = false;
 
         if ($lead) {
             $lead_id = (int) $lead->id;
+            $is_first_whatsapp_contact = empty($lead->primeira_mensagem) || $lead->primeira_mensagem === '0000-00-00 00:00:00';
 
             $update_lead = [
                 'whatsapp_status'     => 'conversando',
@@ -399,6 +402,8 @@ class MessageHandler {
 
             $wpdb->insert($leads_table, $insert_lead);
             $lead_id = $wpdb->insert_id;
+            $is_new_lead = true;
+            $is_first_whatsapp_contact = true;
             delete_option($lock_key);
 
             $polo_info_txt = !empty($polo_nome) ? " via {$polo_nome}" : "";
@@ -458,6 +463,95 @@ class MessageHandler {
                 'phone_number_id'      => $received_phone_id,
                 'payload_bruto'        => wp_json_encode($msg, JSON_UNESCAPED_UNICODE),
                 'created_at'           => $msg_date,
+            ]);
+        }
+
+        // Retransmissão opcional para Webhook (Relay) se ativada neste número WABA específico
+        if (!empty($lead_id)) {
+            self::maybe_relay_whatsapp_lead(
+                $polo_info,
+                $lead_id,
+                $is_new_lead,
+                $is_first_whatsapp_contact,
+                $body,
+                $msg,
+                $referral,
+                $received_phone_id,
+                $received_display_phone
+            );
+        }
+    }
+
+    /**
+     * Retransmite lead recebido via número WABA para o Webhook de destino (Relay),
+     * somente quando a opção estiver explicitamente ativada no cadastro daquele número.
+     */
+    private static function maybe_relay_whatsapp_lead($polo_info, $lead_id, $is_new_lead, $is_first_whatsapp_contact, $message_body, $raw_msg, $referral, $phone_number_id, $display_phone) {
+        if (empty($polo_info) || empty($polo_info['enable_webhook_relay'])) {
+            return;
+        }
+
+        $trigger = !empty($polo_info['webhook_relay_trigger']) ? $polo_info['webhook_relay_trigger'] : 'new_lead';
+        if ($trigger !== 'all_messages' && !$is_new_lead && !$is_first_whatsapp_contact) {
+            return;
+        }
+
+        try {
+            $settings = \LeadIntelligence\Admin\Settings::get_settings();
+            $target_url = !empty($polo_info['webhook_relay_url'])
+                ? trim((string) $polo_info['webhook_relay_url'])
+                : trim((string) ($settings['webhook_relay_target_url'] ?? ''));
+
+            if (empty($target_url)) {
+                Logger::warning('WhatsApp', "Retransmissão Webhook ativa no número '{$polo_info['nome']}', mas nenhuma URL de destino foi configurada (nem no número nem no Relay global).", [
+                    'lead_id' => $lead_id,
+                    'polo'    => $polo_info['nome'] ?? '',
+                ]);
+                return;
+            }
+
+            $saved_lead = LeadRepository::find_by_id($lead_id);
+            if (!$saved_lead) {
+                return;
+            }
+
+            $wa_lead_payload = [
+                'canal_identificado'   => 'WhatsApp Cloud WABA',
+                '_relay_source'        => 'lead_intelligence_whatsapp_waba_relay',
+                'evento'               => $is_new_lead ? 'whatsapp_new_lead' : ($is_first_whatsapp_contact ? 'whatsapp_first_contact' : 'whatsapp_message'),
+                'is_new_lead'          => (bool) $is_new_lead,
+                'lead_id'              => (int) $lead_id,
+                'nome'                 => $saved_lead->nome ?? '',
+                'email'                => $saved_lead->email ?? '',
+                'telefone'             => $saved_lead->telefone ?? '',
+                'telefone_normalizado' => $saved_lead->telefone_normalizado ?? '',
+                'telefone_formatado'   => PhoneNormalizer::format_display($saved_lead->telefone_normalizado ?: ($saved_lead->telefone ?? '')),
+                'polo'                 => $polo_info['nome'] ?? ($saved_lead->polo ?? ''),
+                'waba_phone_number_id' => (string) $phone_number_id,
+                'waba_display_phone'   => (string) ($polo_info['display_phone'] ?: $display_phone),
+                'tipo_curso'           => $saved_lead->tipo_curso ?? '',
+                'area_interesse'       => $saved_lead->area_interesse ?? '',
+                'mensagem'             => (string) $message_body,
+                'utm_source'           => $saved_lead->utm_source ?? 'meta_ads',
+                'utm_medium'           => $saved_lead->utm_medium ?? 'whatsapp',
+                'utm_campaign'         => $saved_lead->utm_campaign ?? 'WhatsApp Inbound',
+                'utm_content'          => $saved_lead->utm_content ?? '',
+                'utm_term'             => $saved_lead->utm_term ?? '',
+                'campaign_id'          => $saved_lead->campaign_id ?? '',
+                'campaign_name'        => $saved_lead->campaign_name ?? '',
+                'adset_id'             => $saved_lead->adset_id ?? '',
+                'adset_name'           => $saved_lead->adset_name ?? '',
+                'ad_id'                => $saved_lead->ad_id ?? '',
+                'ad_name'              => $saved_lead->ad_name ?? '',
+                'fbclid'               => $saved_lead->fbclid ?? '',
+                'referral'             => !empty($referral) ? $referral : null,
+            ];
+
+            \LeadIntelligence\Webhooks\InboundRelay::forward_to_target($target_url, $wa_lead_payload, $saved_lead, $lead_id);
+        } catch (\Throwable $e) {
+            Logger::error('WhatsApp', "Erro ao retransmitir Lead #{$lead_id} do número WABA para Webhook: " . $e->getMessage(), [
+                'lead_id' => $lead_id,
+                'polo'    => $polo_info['nome'] ?? '',
             ]);
         }
     }
