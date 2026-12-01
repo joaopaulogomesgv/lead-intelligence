@@ -388,13 +388,15 @@ class LeadRepository {
     public static function get_channel_sql_condition($channel) {
         $chan = sanitize_key($channel);
 
-        // Condição para leads cuja origem cadastral é estritamente uma planilha
+        // Condição para leads cuja origem cadastral é estritamente uma planilha (não inclui leads reais de WhatsApp Cloud com phone_number_id)
         $planilha_condition = "(
-            (formulario_nome IS NOT NULL AND INSTR(LOWER(formulario_nome), 'planilha') > 0) OR
-            (pagina_origem IS NOT NULL AND INSTR(LOWER(pagina_origem), 'planilha:') > 0) OR
-            (utm_source IS NOT NULL AND (LOWER(utm_source) IN ('planilha', 'planilha_google', 'planilha_meta', 'planilha_upload', 'planilha_sheets') OR INSTR(LOWER(utm_source), 'planilha') > 0)) OR
-            (qualificacao_origem IS NOT NULL AND INSTR(LOWER(qualificacao_origem), 'planilha:') > 0 AND (formulario_id IS NULL OR formulario_id = '' OR LOWER(formulario_id) LIKE '%planilha%')) OR
-            (motivo_qualificacao IS NOT NULL AND INSTR(LOWER(motivo_qualificacao), 'planilha') > 0 AND (formulario_id IS NULL OR formulario_id = ''))
+            (phone_number_id IS NULL OR TRIM(phone_number_id) = '') AND (
+                (formulario_nome IS NOT NULL AND INSTR(LOWER(formulario_nome), 'planilha') > 0) OR
+                (pagina_origem IS NOT NULL AND INSTR(LOWER(pagina_origem), 'planilha:') > 0) OR
+                (utm_source IS NOT NULL AND (LOWER(utm_source) IN ('planilha', 'planilha_google', 'planilha_meta', 'planilha_upload', 'planilha_sheets') OR INSTR(LOWER(utm_source), 'planilha') > 0)) OR
+                (qualificacao_origem IS NOT NULL AND INSTR(LOWER(qualificacao_origem), 'planilha:') > 0 AND (formulario_id IS NULL OR formulario_id = '' OR LOWER(formulario_id) LIKE '%planilha%')) OR
+                (motivo_qualificacao IS NOT NULL AND INSTR(LOWER(motivo_qualificacao), 'planilha') > 0 AND (formulario_id IS NULL OR formulario_id = ''))
+            )
         )";
 
         if ($chan === 'planilha') {

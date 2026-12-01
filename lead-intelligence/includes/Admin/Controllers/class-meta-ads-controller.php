@@ -508,6 +508,10 @@ class MetaAdsController {
         $meta_condition .= " AND (utm_source IS NULL OR LOWER(utm_source) NOT IN ('google', 'google_ads', 'gads', 'demanda-mkt', 'online-19-10-26', 'google_lead_form'))";
         $meta_condition .= " AND (gclid IS NULL OR gclid = '')";
 
+        // Garante que todo lead que entrou por um número WABA cadastrado (phone_number_id preenchido)
+        // continue aparecendo nesta aba mesmo após ser enriquecido pela planilha do CRM / Google Sheets
+        $meta_condition = "(({$meta_condition}) OR (phone_number_id IS NOT NULL AND TRIM(phone_number_id) != ''))";
+
         $where_conditions = ["1=1", $meta_condition];
         $params = [];
 
