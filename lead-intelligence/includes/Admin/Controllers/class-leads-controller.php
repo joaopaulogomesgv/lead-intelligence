@@ -981,7 +981,7 @@ class LeadsController {
                                     </td>
                                     <td>
                                         <?php if (!empty($lead->leadid)): ?>
-                                            <code style="background: #f8fafc; color: #334155; border: 1px solid #cbd5e1; font-weight: 700; font-size: 11px; padding: 2px 6px; border-radius: 4px; display: inline-block; white-space: nowrap;" title="Lead ID da Planilha: <?php echo esc_attr($lead->leadid); ?>">
+                                            <code style="background: #f8fafc; color: #334155; border: 1px solid #cbd5e1; font-weight: 700; font-size: 11px; padding: 2px 6px; border-radius: 4px; display: inline-block; max-width: 88px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle;" title="Lead ID: <?php echo esc_attr($lead->leadid); ?>">
                                                 #<?php echo esc_html($lead->leadid); ?>
                                             </code>
                                         <?php else: ?>

@@ -1264,7 +1264,7 @@ class MetaAdsController {
                                                 <?php echo esc_html(date_i18n('d/m H:i', strtotime($lead->data_cadastro))); ?>
                                             </div>
                                             <?php if (!empty($lead->leadid)): ?>
-                                                <div style="font-size: 10px; color: #94a3b8; font-weight: 500;" title="Lead ID da Planilha / Meta Form: <?php echo esc_attr($lead->leadid); ?>">
+                                                <div style="font-size: 10px; color: #94a3b8; font-weight: 500; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="Lead ID: <?php echo esc_attr($lead->leadid); ?>">
                                                     LID: <?php echo esc_html($lead->leadid); ?>
                                                 </div>
                                             <?php endif; ?>
