@@ -206,6 +206,17 @@ class MessageHandler {
             }
         }
 
+        // Verifica de forma individualizada se este contato já conversou com ESTE número WABA específico
+        $already_contacted_this_number = false;
+        if (!empty($received_phone_id)) {
+            $already_contacted_this_number = ((int) $wpdb->get_var($wpdb->prepare(
+                "SELECT COUNT(*) FROM {$whatsapp_table} WHERE telefone_normalizado = %s AND phone_number_id = %s",
+                $phone_norm,
+                $received_phone_id
+            ))) > 0;
+        }
+        $is_first_contact_on_this_number = !$already_contacted_this_number;
+
         // Procura lead existente no banco próprio pelo telefone normalizado
         $lead = LeadRepository::find_by_phone($phone_norm);
         $lead_id = 0;
@@ -214,7 +225,7 @@ class MessageHandler {
 
         if ($lead) {
             $lead_id = (int) $lead->id;
-            $is_first_whatsapp_contact = empty($lead->primeira_mensagem) || $lead->primeira_mensagem === '0000-00-00 00:00:00';
+            $is_first_whatsapp_contact = $is_first_contact_on_this_number || empty($lead->primeira_mensagem) || $lead->primeira_mensagem === '0000-00-00 00:00:00';
 
             $update_lead = [
                 'whatsapp_status'     => 'conversando',
@@ -427,10 +438,11 @@ class MessageHandler {
             ]);
         }
 
-        // Armazena a mensagem consolidada por contato/lead para evitar inchaço do banco
+        // Armazena a mensagem consolidada por contato/lead E por número WABA (individualizado por número)
         $existing_msg = $wpdb->get_row($wpdb->prepare(
-            "SELECT id, payload_bruto FROM {$whatsapp_table} WHERE telefone_normalizado = %s ORDER BY id DESC LIMIT 1",
-            $phone_norm
+            "SELECT id, payload_bruto FROM {$whatsapp_table} WHERE telefone_normalizado = %s AND phone_number_id = %s ORDER BY id DESC LIMIT 1",
+            $phone_norm,
+            $received_phone_id
         ));
 
         if ($existing_msg) {
