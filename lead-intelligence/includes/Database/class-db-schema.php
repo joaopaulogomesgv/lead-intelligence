@@ -67,7 +67,7 @@ class DbSchema {
             tipo_curso varchar(100) DEFAULT '',
             area_interesse varchar(100) DEFAULT '',
             instancia varchar(150) DEFAULT '',
-            leadid varchar(100) DEFAULT '',
+            leadid varchar(255) DEFAULT '',
             data_cadastro datetime DEFAULT CURRENT_TIMESTAMP,
             formulario_id varchar(100) DEFAULT '',
             formulario_nome varchar(255) DEFAULT '',

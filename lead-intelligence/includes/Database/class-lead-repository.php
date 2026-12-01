@@ -204,8 +204,23 @@ class LeadRepository {
             $insert_data['telefone_normalizado'] = $tel_normalizado;
         }
 
-        $wpdb->insert($table, $insert_data);
-        $lead_id = $wpdb->insert_id;
+        // Garante limites seguros de colunas varchar (ex: lead_id longo do Google Ads Lead Form)
+        if (!empty($insert_data['leadid']) && strlen((string) $insert_data['leadid']) > 250) {
+            $insert_data['leadid'] = substr((string) $insert_data['leadid'], 0, 250);
+        }
+
+        $inserted = $wpdb->insert($table, $insert_data);
+        $lead_id = (int) $wpdb->insert_id;
+
+        if ($inserted === false || $lead_id <= 0) {
+            Logger::error('Leads', "Falha ao inserir novo lead no banco via {$origem}: " . ($wpdb->last_error ?: 'erro desconhecido'), [
+                'nome'     => isset($data['nome']) ? $data['nome'] : '',
+                'telefone' => $tel_normalizado,
+                'email'    => $email,
+                'leadid'   => isset($insert_data['leadid']) ? substr((string) $insert_data['leadid'], 0, 120) : '',
+            ]);
+            return 0;
+        }
 
         // Histórico de criação inicial
         $wpdb->insert($history_table, [
