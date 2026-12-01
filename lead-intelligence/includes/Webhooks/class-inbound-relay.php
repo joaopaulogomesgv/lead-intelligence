@@ -1,6 +1,7 @@
 <?php
 namespace LeadIntelligence\Webhooks;
 
+use LeadIntelligence\Database\DbSchema;
 use LeadIntelligence\Database\LeadRepository;
 use LeadIntelligence\Logger;
 use LeadIntelligence\PhoneNormalizer;
@@ -155,8 +156,16 @@ class InboundRelay {
         // 1. Extração flexível dos dados do lead (Google Ads, Meta Ads ou formulários genéricos)
         $extracted = self::extract_lead_fields($payload, $query_params, $settings);
 
-        // Se for lead fictício de teste da Meta ou Google (ex: <phone_number> ou test@example.com)
-        if (strpos($extracted['telefone'], '<') !== false || strpos($extracted['email'], '<') !== false || $extracted['email'] === 'test@example.com') {
+        // Se for lead fictício de teste da Meta ou Google (ex: is_test=true, <phone_number> ou test@example.com)
+        if ($is_explicit_test || strpos($extracted['telefone'], '<') !== false || strpos($extracted['email'], '<') !== false || $extracted['email'] === 'test@example.com') {
+            Logger::info('InboundRelay', 'Dados de teste do webhook recebidos e validados com sucesso (Google Ads / Meta).', [
+                'is_test'     => true,
+                'google_key'  => $payload['google_key'] ?? '',
+                'lead_id'     => $payload['lead_id'] ?? '',
+                'campaign_id' => $extracted['campaign_id'] ?? '',
+                'form_id'     => $extracted['formulario_id'] ?? '',
+            ]);
+
             return new \WP_REST_Response([
                 'success' => true,
                 'status'  => 'test_accepted',
