@@ -423,8 +423,22 @@ class MetaAdsController {
             elseif ($mt === 'ads_only') $filter_status = 'formulario_enviado';
         }
         $utm_source       = isset($_GET['utm_source']) ? sanitize_text_field(wp_unslash($_GET['utm_source'])) : '';
+        $filter_polo_num  = isset($_GET['polo_num']) ? sanitize_text_field(wp_unslash($_GET['polo_num'])) : '';
         $has_custom_dates = (!empty($custom_from) || !empty($custom_to));
         $is_period_fixed  = !empty($_GET['li_explicit_period']);
+
+        $registered_polos = \LeadIntelligence\WhatsApp\PoloRepository::get_all();
+        $selected_polo_obj = null;
+        if (!empty($filter_polo_num) && is_array($registered_polos)) {
+            foreach ($registered_polos as $rp) {
+                $rp_pid = trim((string) ($rp['phone_number_id'] ?? ''));
+                $rp_id  = trim((string) ($rp['id'] ?? ''));
+                if ($filter_polo_num === $rp_pid || $filter_polo_num === $rp_id) {
+                    $selected_polo_obj = $rp;
+                    break;
+                }
+            }
+        }
 
         if ($has_custom_dates) {
             $periodo = 'custom';
@@ -504,6 +518,63 @@ class MetaAdsController {
         if (!empty($date_end)) {
             $where_conditions[] = "data_cadastro <= %s";
             $params[] = $date_end;
+        }
+
+        // Contagem de leads por número WABA cadastrado no período (antes do filtro específico de número)
+        $where_period_sql = implode(' AND ', $where_conditions);
+        $polo_counts = [];
+        $total_period_all_polos = (int) (!empty($params)
+            ? $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$table} WHERE {$where_period_sql}", $params))
+            : $wpdb->get_var("SELECT COUNT(*) FROM {$table} WHERE {$where_period_sql}"));
+
+        if (!empty($registered_polos) && is_array($registered_polos)) {
+            foreach ($registered_polos as $rp) {
+                $rp_pid  = trim((string) ($rp['phone_number_id'] ?? ''));
+                $rp_name = trim((string) ($rp['nome'] ?? ''));
+                $rp_key  = $rp_pid !== '' ? $rp_pid : trim((string) ($rp['id'] ?? ''));
+                if ($rp_key === '') continue;
+
+                $p_conds  = $where_conditions;
+                $p_params = $params;
+                if ($rp_pid !== '' && $rp_name !== '') {
+                    $p_conds[]  = "(phone_number_id = %s OR polo = %s)";
+                    $p_params[] = $rp_pid;
+                    $p_params[] = $rp_name;
+                } elseif ($rp_pid !== '') {
+                    $p_conds[]  = "phone_number_id = %s";
+                    $p_params[] = $rp_pid;
+                } elseif ($rp_name !== '') {
+                    $p_conds[]  = "polo = %s";
+                    $p_params[] = $rp_name;
+                }
+                $p_sql = implode(' AND ', $p_conds);
+                $polo_counts[$rp_key] = (int) (!empty($p_params)
+                    ? $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$table} WHERE {$p_sql}", $p_params))
+                    : $wpdb->get_var("SELECT COUNT(*) FROM {$table} WHERE {$p_sql}"));
+            }
+        }
+
+        // Aplica filtro de número WABA / Polo tanto nas métricas quanto na listagem
+        if (!empty($filter_polo_num)) {
+            if ($selected_polo_obj) {
+                $sp_pid  = trim((string) ($selected_polo_obj['phone_number_id'] ?? ''));
+                $sp_name = trim((string) ($selected_polo_obj['nome'] ?? ''));
+                if ($sp_pid !== '' && $sp_name !== '') {
+                    $where_conditions[] = "(phone_number_id = %s OR polo = %s)";
+                    $params[] = $sp_pid;
+                    $params[] = $sp_name;
+                } elseif ($sp_pid !== '') {
+                    $where_conditions[] = "phone_number_id = %s";
+                    $params[] = $sp_pid;
+                } elseif ($sp_name !== '') {
+                    $where_conditions[] = "polo = %s";
+                    $params[] = $sp_name;
+                }
+            } else {
+                $where_conditions[] = "(phone_number_id = %s OR polo = %s)";
+                $params[] = $filter_polo_num;
+                $params[] = $filter_polo_num;
+            }
         }
 
         // Métricas Globais do Canal no Período (com contagem de engajados vs apenas visualizados)
@@ -603,6 +674,11 @@ class MetaAdsController {
             'search_term'           => $search_term,
             'filter_status'         => $filter_status,
             'utm_source'            => $utm_source,
+            'filter_polo_num'       => $filter_polo_num,
+            'selected_polo_obj'     => $selected_polo_obj,
+            'registered_polos'      => $registered_polos,
+            'polo_counts'           => $polo_counts,
+            'total_period_all_polos'=> $total_period_all_polos,
             'available_utm_sources' => $available_utm_sources,
             'where_conditions'      => $where_conditions,
             'params'                => $params,
@@ -768,9 +844,14 @@ class MetaAdsController {
         $custom_from           = $filters['custom_from'];
         $custom_to             = $filters['custom_to'];
         $search_term           = $filters['search_term'];
-        $filter_status         = $filters['filter_status'];
-        $utm_source            = $filters['utm_source'];
-        $available_utm_sources = $filters['available_utm_sources'];
+        $filter_status          = $filters['filter_status'];
+        $utm_source             = $filters['utm_source'];
+        $filter_polo_num        = $filters['filter_polo_num'];
+        $selected_polo_obj      = $filters['selected_polo_obj'];
+        $registered_polos       = $filters['registered_polos'];
+        $polo_counts            = $filters['polo_counts'];
+        $total_period_all_polos = $filters['total_period_all_polos'];
+        $available_utm_sources  = $filters['available_utm_sources'];
         $list_sql              = $filters['list_sql'];
         $list_params           = $filters['list_params'];
         $metrics               = $filters['metrics'];
@@ -796,6 +877,7 @@ class MetaAdsController {
                 'status'    => $filter_status,
                 's'         => $search_term,
                 'utm_source'=> $utm_source,
+                'polo_num'  => $filter_polo_num,
                 'from'      => $custom_from,
                 'to'        => $custom_to,
             ], admin_url('admin.php')),
@@ -841,16 +923,16 @@ class MetaAdsController {
 
             <!-- CARDS DE MÉTRICAS INTERATIVOS (CLIQUE PARA FILTRAR O FUNIL) -->
             <div class="li-metric-grid" style="margin-bottom: 20px;">
-                <a href="<?php echo esc_url(add_query_arg(['periodo' => $periodo, 'view' => 'leads', 's' => $search_term, 'utm_source' => $utm_source], remove_query_arg(['status', 'meta_type']))); ?>" 
+                <a href="<?php echo esc_url(add_query_arg(['periodo' => $periodo, 'view' => 'leads', 's' => $search_term, 'utm_source' => $utm_source, 'polo_num' => $filter_polo_num], remove_query_arg(['status', 'meta_type']))); ?>" 
                    class="li-metric-card" 
                    style="border-left: 4px solid #0081fb; text-decoration: none; display: block; cursor: pointer; transition: all 0.2s; <?php echo empty($filter_status) ? 'box-shadow: 0 0 0 2px #0081fb; background: #f8fafc;' : ''; ?>" 
                    title="Clique para ver todos os leads do Ecossistema Meta">
                     <span class="li-metric-label">Leads da Meta</span>
                     <span class="li-metric-value" id="li-metric-total" style="color: #0081fb;"><?php echo number_format_i18n($total_leads); ?></span>
-                    <span class="li-metric-sub">Total de contatos do anúncio</span>
+                    <span class="li-metric-sub"><?php echo $selected_polo_obj ? '📱 ' . esc_html($selected_polo_obj['nome']) : 'Total de contatos do anúncio'; ?></span>
                 </a>
 
-                <a href="<?php echo esc_url(add_query_arg(['periodo' => $periodo, 'view' => 'leads', 'status' => 'conversa_iniciada', 's' => $search_term, 'utm_source' => $utm_source], remove_query_arg('meta_type'))); ?>" 
+                <a href="<?php echo esc_url(add_query_arg(['periodo' => $periodo, 'view' => 'leads', 'status' => 'conversa_iniciada', 's' => $search_term, 'utm_source' => $utm_source, 'polo_num' => $filter_polo_num], remove_query_arg('meta_type'))); ?>" 
                    class="li-metric-card li-card-success" 
                    style="border-left: 4px solid #10b981; text-decoration: none; display: block; cursor: pointer; transition: all 0.2s; <?php echo ($filter_status === 'conversa_iniciada' || $filter_status === 'engaged') ? 'box-shadow: 0 0 0 2px #10b981; background: #f0fdf4;' : ''; ?>" 
                    title="Clique para filtrar apenas leads que responderam no WhatsApp (Conversa Iniciada)">
@@ -859,7 +941,7 @@ class MetaAdsController {
                     <span class="li-metric-sub">Iniciaram conversa no chat ↗</span>
                 </a>
 
-                <a href="<?php echo esc_url(add_query_arg(['periodo' => $periodo, 'view' => 'leads', 'status' => 'visualizou_anuncio', 's' => $search_term, 'utm_source' => $utm_source], remove_query_arg('meta_type'))); ?>" 
+                <a href="<?php echo esc_url(add_query_arg(['periodo' => $periodo, 'view' => 'leads', 'status' => 'visualizou_anuncio', 's' => $search_term, 'utm_source' => $utm_source, 'polo_num' => $filter_polo_num], remove_query_arg('meta_type'))); ?>" 
                    class="li-metric-card" 
                    style="border-left: 4px solid #f59e0b; text-decoration: none; display: block; cursor: pointer; transition: all 0.2s; <?php echo ($filter_status === 'visualizou_anuncio' || $filter_status === 'viewed_only') ? 'box-shadow: 0 0 0 2px #f59e0b; background: #fffbeb;' : ''; ?>" 
                    title="Clique para filtrar apenas contatos que abriram o WhatsApp mas NÃO enviaram mensagem (Visualizou Anúncio)">
@@ -868,7 +950,7 @@ class MetaAdsController {
                     <span class="li-metric-sub">Sem resposta no chat ↗</span>
                 </a>
 
-                <a href="<?php echo esc_url(add_query_arg(['periodo' => $periodo, 'view' => 'leads', 'status' => 'venda', 's' => $search_term, 'utm_source' => $utm_source], remove_query_arg('meta_type'))); ?>" 
+                <a href="<?php echo esc_url(add_query_arg(['periodo' => $periodo, 'view' => 'leads', 'status' => 'venda', 's' => $search_term, 'utm_source' => $utm_source, 'polo_num' => $filter_polo_num], remove_query_arg('meta_type'))); ?>" 
                    class="li-metric-card" 
                    style="border-left: 4px solid #8b5cf6; text-decoration: none; display: block; cursor: pointer; transition: all 0.2s; <?php echo ($filter_status === 'venda') ? 'box-shadow: 0 0 0 2px #8b5cf6; background: #faf5ff;' : ''; ?>" 
                    title="Clique para filtrar apenas leads com venda/matrícula confirmada">
@@ -909,7 +991,7 @@ class MetaAdsController {
                                 'custom'    => 'Personalizado'
                             ];
                             foreach ($periods as $k => $label): ?>
-                                <a href="<?php echo esc_url(add_query_arg(['periodo' => $k, 'view' => 'leads', 's' => $search_term, 'status' => $filter_status, 'utm_source' => $utm_source, 'li_explicit_period' => 1], remove_query_arg(['from', 'to']))); ?>" 
+                                <a href="<?php echo esc_url(add_query_arg(['periodo' => $k, 'view' => 'leads', 's' => $search_term, 'status' => $filter_status, 'utm_source' => $utm_source, 'polo_num' => $filter_polo_num, 'li_explicit_period' => 1], remove_query_arg(['from', 'to']))); ?>" 
                                    class="button-link" 
                                    style="padding: 4px 10px; font-size: 12px; font-weight: 600; text-decoration: none; border-radius: 4px; <?php echo $periodo === $k ? 'background: #0073aa; color: #fff;' : 'color: #334155;'; ?>">
                                     <?php echo esc_html($label); ?>
@@ -929,6 +1011,29 @@ class MetaAdsController {
                                 <label style="display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; color: #64748b; margin-bottom: 6px;">Até</label>
                                 <input type="date" name="to" value="<?php echo esc_attr($input_to); ?>" style="height: 32px; font-size: 13px;">
                             </div>
+                        </div>
+                    <?php endif; ?>
+
+                    <!-- Seletor de Número WABA / Polo Cadastrado -->
+                    <?php if (!empty($registered_polos)): ?>
+                        <div style="min-width: 200px;">
+                            <label style="display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; color: #64748b; margin-bottom: 6px;">📱 Número Cadastrado</label>
+                            <select name="polo_num" onchange="this.form.submit()" style="width: 100%; height: 32px; font-size: 13px; font-weight: 500;">
+                                <option value="">Todos os Números (<?php echo number_format_i18n($total_period_all_polos); ?>)</option>
+                                <?php foreach ($registered_polos as $rp):
+                                    $rp_pid   = trim((string) ($rp['phone_number_id'] ?? ''));
+                                    $rp_key   = $rp_pid !== '' ? $rp_pid : trim((string) ($rp['id'] ?? ''));
+                                    $rp_label = trim((string) ($rp['nome'] ?? 'Polo'));
+                                    if (!empty($rp['display_phone']) && stripos($rp_label, $rp['display_phone']) === false) {
+                                        $rp_label .= ' • ' . $rp['display_phone'];
+                                    }
+                                    $rp_qty = isset($polo_counts[$rp_key]) ? (int) $polo_counts[$rp_key] : 0;
+                                ?>
+                                    <option value="<?php echo esc_attr($rp_key); ?>" <?php selected($filter_polo_num, $rp_key); ?>>
+                                        <?php echo esc_html($rp_label); ?> (<?php echo number_format_i18n($rp_qty); ?>)
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
                         </div>
                     <?php endif; ?>
 
@@ -982,6 +1087,56 @@ class MetaAdsController {
                         </a>
                     </div>
                 </form>
+
+                <?php if (!empty($registered_polos)): ?>
+                    <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid #e2e8f0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                        <span style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #64748b; margin-right: 4px;">
+                            📱 Leads por Número:
+                        </span>
+                        <?php
+                        $base_polo_args = [
+                            'page'               => 'lead-intelligence-meta',
+                            'view'               => 'leads',
+                            'periodo'            => $periodo,
+                            'status'             => $filter_status,
+                            's'                  => $search_term,
+                            'utm_source'         => $utm_source,
+                            'li_explicit_period' => 1,
+                        ];
+                        if ($periodo === 'custom') {
+                            $base_polo_args['from'] = $input_from;
+                            $base_polo_args['to']   = $input_to;
+                        }
+                        $all_polos_url = add_query_arg(array_merge($base_polo_args, ['polo_num' => '']), admin_url('admin.php'));
+                        ?>
+                        <a href="<?php echo esc_url($all_polos_url); ?>"
+                           style="display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; text-decoration: none; border: 1px solid <?php echo $filter_polo_num === '' ? '#0081fb' : '#cbd5e1'; ?>; background: <?php echo $filter_polo_num === '' ? '#0081fb' : '#f8fafc'; ?>; color: <?php echo $filter_polo_num === '' ? '#fff' : '#334155'; ?>;">
+                            Todos
+                            <span style="background: <?php echo $filter_polo_num === '' ? 'rgba(255,255,255,0.22)' : '#e2e8f0'; ?>; color: <?php echo $filter_polo_num === '' ? '#fff' : '#0f172a'; ?>; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 700;">
+                                <?php echo number_format_i18n($total_period_all_polos); ?>
+                            </span>
+                        </a>
+                        <?php foreach ($registered_polos as $rp):
+                            $rp_pid   = trim((string) ($rp['phone_number_id'] ?? ''));
+                            $rp_key   = $rp_pid !== '' ? $rp_pid : trim((string) ($rp['id'] ?? ''));
+                            $rp_label = trim((string) ($rp['nome'] ?? 'Polo'));
+                            if (!empty($rp['display_phone']) && stripos($rp_label, $rp['display_phone']) === false) {
+                                $rp_label .= ' (' . $rp['display_phone'] . ')';
+                            }
+                            $rp_qty = isset($polo_counts[$rp_key]) ? (int) $polo_counts[$rp_key] : 0;
+                            $is_active_rp = ($filter_polo_num === $rp_key);
+                            $rp_url = add_query_arg(array_merge($base_polo_args, ['polo_num' => $rp_key]), admin_url('admin.php'));
+                        ?>
+                            <a href="<?php echo esc_url($rp_url); ?>"
+                               style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; text-decoration: none; border: 1px solid <?php echo $is_active_rp ? '#059669' : '#a7f3d0'; ?>; background: <?php echo $is_active_rp ? '#059669' : '#ecfdf5'; ?>; color: <?php echo $is_active_rp ? '#fff' : '#065f46'; ?>;">
+                                <span>📞 <?php echo esc_html($rp_label); ?></span>
+                                <span style="background: <?php echo $is_active_rp ? 'rgba(255,255,255,0.22)' : '#d1fae5'; ?>; color: <?php echo $is_active_rp ? '#fff' : '#064e3b'; ?>; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 700;">
+                                    <?php echo number_format_i18n($rp_qty); ?>
+                                </span>
+                            </a>
+                        <?php endforeach; ?>
+                    </div>
+                <?php endif; ?>
             </div>
 
             <!-- CARD DE DESTAQUE: FILTRO ATIVO POR STATUS / FUNIL -->
