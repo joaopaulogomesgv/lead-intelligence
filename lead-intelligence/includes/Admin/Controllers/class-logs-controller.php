@@ -31,12 +31,63 @@ class LogsController {
         $nivel      = isset($_GET['lvl']) ? sanitize_text_field(wp_unslash($_GET['lvl'])) : '';
         $search     = isset($_GET['s']) ? sanitize_text_field(wp_unslash($_GET['s'])) : '';
         $lead_id    = isset($_GET['lead_id']) ? max(0, (int) $_GET['lead_id']) : 0;
+        $date_from  = isset($_GET['from']) ? sanitize_text_field(wp_unslash($_GET['from'])) : '';
+        $date_to    = isset($_GET['to']) ? sanitize_text_field(wp_unslash($_GET['to'])) : '';
+        $periodo    = isset($_GET['periodo']) ? sanitize_text_field(wp_unslash($_GET['periodo'])) : '';
         $page       = isset($_GET['paged']) ? max(1, (int) $_GET['paged']) : 1;
         $per_page   = 50;
         $offset     = ($page - 1) * $per_page;
 
+        if (!empty($date_from) || !empty($date_to)) {
+            $periodo = 'custom';
+        }
+
+        $date_start = '';
+        $date_end   = '';
+        switch ($periodo) {
+            case 'today':
+                $date_start = wp_date('Y-m-d 00:00:00');
+                $date_end   = wp_date('Y-m-d 23:59:59');
+                break;
+            case 'yesterday':
+                $date_start = wp_date('Y-m-d 00:00:00', strtotime('-1 day'));
+                $date_end   = wp_date('Y-m-d 23:59:59', strtotime('-1 day'));
+                break;
+            case '7d':
+                $date_start = wp_date('Y-m-d 00:00:00', strtotime('-7 days'));
+                $date_end   = wp_date('Y-m-d 23:59:59');
+                break;
+            case '30d':
+                $date_start = wp_date('Y-m-d 00:00:00', strtotime('-30 days'));
+                $date_end   = wp_date('Y-m-d 23:59:59');
+                break;
+            case 'custom':
+                if (!empty($date_from) && !empty($date_to)) {
+                    $date_start = $date_from . ' 00:00:00';
+                    $date_end   = $date_to . ' 23:59:59';
+                } elseif (!empty($date_from)) {
+                    $date_start = $date_from . ' 00:00:00';
+                    $date_end   = $date_from . ' 23:59:59';
+                } elseif (!empty($date_to)) {
+                    $date_end   = $date_to . ' 23:59:59';
+                }
+                break;
+            default:
+                $periodo = '';
+                break;
+        }
+
         $where = ['1=1'];
         $params = [];
+
+        if (!empty($date_start)) {
+            $where[] = "created_at >= %s";
+            $params[] = $date_start;
+        }
+        if (!empty($date_end)) {
+            $where[] = "created_at <= %s";
+            $params[] = $date_end;
+        }
 
         if (!empty($lead_id)) {
             $lid = (int) $lead_id;
@@ -98,11 +149,77 @@ class LogsController {
         $total = (int) $wpdb->get_var($count_sql);
         $total_pages = ceil($total / $per_page);
 
+        // Resumo de níveis no filtro atual (sem filtrar por nível específico para mostrar contagem de erros/avisos/info)
+        $summary_where = ['1=1'];
+        $summary_params = [];
+        if (!empty($date_start)) {
+            $summary_where[] = "created_at >= %s";
+            $summary_params[] = $date_start;
+        }
+        if (!empty($date_end)) {
+            $summary_where[] = "created_at <= %s";
+            $summary_params[] = $date_end;
+        }
+        if (!empty($categoria)) {
+            $summary_where[] = "categoria = %s";
+            $summary_params[] = $categoria;
+        }
+        $summary_sql = "SELECT nivel, COUNT(*) AS qty FROM {$logs_table} WHERE " . implode(' AND ', $summary_where) . " GROUP BY nivel";
+        $summary_rows = !empty($summary_params)
+            ? $wpdb->get_results($wpdb->prepare($summary_sql, $summary_params))
+            : $wpdb->get_results($summary_sql);
+        $level_counts = ['error' => 0, 'warning' => 0, 'info' => 0, 'debug' => 0];
+        if (is_array($summary_rows)) {
+            foreach ($summary_rows as $sr) {
+                $k = strtolower((string) $sr->nivel);
+                if (isset($level_counts[$k])) {
+                    $level_counts[$k] = (int) $sr->qty;
+                }
+            }
+        }
+
         $query = "SELECT * FROM {$logs_table} WHERE {$where_sql} ORDER BY id DESC LIMIT %d OFFSET %d";
         $query_params = array_merge($params, [$per_page, $offset]);
         $logs = $wpdb->get_results($wpdb->prepare($query, $query_params));
 
+        // Prepara texto pronto para cópia dos logs filtrados (até 150 mais recentes do filtro atual)
+        $export_query = "SELECT id, created_at, nivel, categoria, mensagem, contexto FROM {$logs_table} WHERE {$where_sql} ORDER BY id DESC LIMIT 150";
+        $export_logs = !empty($params)
+            ? $wpdb->get_results($wpdb->prepare($export_query, $params))
+            : $wpdb->get_results($export_query);
+        $export_lines = [];
+        $periodo_labels = [
+            ''          => 'Todos os períodos',
+            'today'     => 'Hoje (' . wp_date('d/m/Y') . ')',
+            'yesterday' => 'Ontem (' . wp_date('d/m/Y', strtotime('-1 day')) . ')',
+            '7d'        => 'Últimos 7 dias',
+            '30d'       => 'Últimos 30 dias',
+            'custom'    => 'Personalizado (' . ($date_from ?: '...') . ' até ' . ($date_to ?: '...') . ')',
+        ];
+        $export_lines[] = '=== LEAD INTELLIGENCE - LOGS FILTRADOS ===';
+        $export_lines[] = 'Período: ' . ($periodo_labels[$periodo] ?? 'Todos') . ' | Categoria: ' . ($categoria ?: 'Todas') . ' | Nível: ' . ($nivel ? strtoupper($nivel) : 'Todos');
+        $export_lines[] = 'Total no filtro: ' . $total . ' (exibindo até 150 mais recentes) | Erros: ' . $level_counts['error'] . ' | Avisos: ' . $level_counts['warning'] . ' | Info: ' . $level_counts['info'];
+        $export_lines[] = '-------------------------------------------';
+        if (is_array($export_logs) && !empty($export_logs)) {
+            foreach ($export_logs as $el) {
+                $line = '[' . $el->created_at . '] [' . strtoupper($el->nivel) . '] [' . $el->categoria . '] ' . $el->mensagem;
+                if (!empty($el->contexto)) {
+                    $ctx_clean = preg_replace('/\s+/', ' ', (string) $el->contexto);
+                    if (strlen($ctx_clean) > 300) {
+                        $ctx_clean = substr($ctx_clean, 0, 300) . '...';
+                    }
+                    $line .= ' | Ctx: ' . $ctx_clean;
+                }
+                $export_lines[] = $line;
+            }
+        } else {
+            $export_lines[] = 'Nenhum log encontrado para os filtros aplicados.';
+        }
+        $export_text = implode("\n", $export_lines);
+
         $categories = $wpdb->get_col("SELECT DISTINCT categoria FROM {$logs_table} ORDER BY categoria ASC");
+        $input_from = !empty($date_from) ? $date_from : (!empty($date_start) ? substr($date_start, 0, 10) : '');
+        $input_to   = !empty($date_to) ? $date_to : (!empty($date_end) ? substr($date_end, 0, 10) : '');
         ?>
         <div class="wrap li-wrap">
             <div class="li-header" style="display: flex; justify-content: space-between; align-items: center;">
@@ -111,6 +228,11 @@ class LogsController {
                     <p class="li-subtitle">Registro de eventos do Elementor, sincronizações, webhooks e erros.</p>
                 </div>
                 <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                    <textarea id="li-filtered-logs-export" style="display:none;"><?php echo esc_textarea($export_text); ?></textarea>
+                    <button type="button" class="button button-primary button-large" onclick="liCopyFilteredLogs(this)" style="display: inline-flex; align-items: center; gap: 6px; background: #059669; border-color: #047857; color: #fff; font-weight: 600; padding: 0 14px; height: 36px; line-height: 34px;" title="Copia até 150 logs do filtro atual (período, categoria e nível) para colar no chat">
+                        <span class="dashicons dashicons-media-text" style="font-size: 17px; width: 17px; height: 17px; line-height: 17px;"></span>
+                        📄 Copiar Logs Filtrados (<?php echo number_format_i18n(min($total, 150)); ?>)
+                    </button>
                     <button type="button" class="button button-primary button-large" onclick="liCopyDiagnostic(this)" style="display: inline-flex; align-items: center; gap: 6px; background: #4f46e5; border-color: #4338ca; color: #fff; font-weight: 600; padding: 0 14px; height: 36px; line-height: 34px;">
                         <span class="dashicons dashicons-clipboard" style="font-size: 17px; width: 17px; height: 17px; line-height: 17px;"></span>
                         📋 Copiar Diagnóstico Completo (para IA / Chat)
@@ -126,6 +248,73 @@ class LogsController {
             <div class="li-card li-filter-bar">
                 <form method="get" action="">
                     <input type="hidden" name="page" value="lead-intelligence-logs">
+                    <?php if (!empty($periodo) && $periodo !== 'custom'): ?>
+                        <input type="hidden" name="periodo" value="<?php echo esc_attr($periodo); ?>">
+                    <?php endif; ?>
+
+                    <!-- Atalhos de Período -->
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid #e2e8f0;">
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <span style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #64748b;">Período:</span>
+                            <div style="display: inline-flex; background: #f1f5f9; padding: 3px; border-radius: 6px; border: 1px solid #cbd5e1; flex-wrap: wrap;">
+                                <?php
+                                $log_periods = [
+                                    ''          => 'Todos',
+                                    'today'     => 'Hoje',
+                                    'yesterday' => 'Ontem',
+                                    '7d'        => '7 Dias',
+                                    '30d'       => '30 Dias',
+                                    'custom'    => 'Personalizado',
+                                ];
+                                foreach ($log_periods as $pk => $plabel):
+                                    $p_args = ['page' => 'lead-intelligence-logs', 'cat' => $categoria, 'lvl' => $nivel, 's' => $search];
+                                    if ($pk !== '') {
+                                        $p_args['periodo'] = $pk;
+                                    }
+                                    $p_url = add_query_arg($p_args, admin_url('admin.php'));
+                                ?>
+                                    <a href="<?php echo esc_url($p_url); ?>"
+                                       style="padding: 4px 10px; font-size: 12px; font-weight: 600; text-decoration: none; border-radius: 4px; <?php echo $periodo === $pk ? 'background: #0073aa; color: #fff;' : 'color: #334155;'; ?>">
+                                        <?php echo esc_html($plabel); ?>
+                                    </a>
+                                <?php endforeach; ?>
+                            </div>
+
+                            <?php if ($periodo === 'custom'): ?>
+                                <div style="display: inline-flex; align-items: center; gap: 6px; margin-left: 6px;">
+                                    <input type="hidden" name="periodo" value="custom">
+                                    <input type="date" name="from" value="<?php echo esc_attr($input_from); ?>" style="height: 30px; font-size: 12px;">
+                                    <span style="color: #64748b; font-size: 12px;">até</span>
+                                    <input type="date" name="to" value="<?php echo esc_attr($input_to); ?>" style="height: 30px; font-size: 12px;">
+                                </div>
+                            <?php endif; ?>
+                        </div>
+
+                        <!-- Badges rápidos de Nível no período -->
+                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                            <?php
+                            $lvl_base = ['page' => 'lead-intelligence-logs', 'cat' => $categoria, 's' => $search];
+                            if ($periodo !== '') $lvl_base['periodo'] = $periodo;
+                            if ($periodo === 'custom') {
+                                $lvl_base['from'] = $input_from;
+                                $lvl_base['to']   = $input_to;
+                            }
+                            ?>
+                            <a href="<?php echo esc_url(add_query_arg(array_merge($lvl_base, ['lvl' => 'error']), admin_url('admin.php'))); ?>"
+                               style="text-decoration: none; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; background: <?php echo $nivel === 'error' ? '#dc2626' : '#fee2e2'; ?>; color: <?php echo $nivel === 'error' ? '#fff' : '#b91c1c'; ?>; border: 1px solid #fca5a5;">
+                                ❌ Erros: <?php echo number_format_i18n($level_counts['error']); ?>
+                            </a>
+                            <a href="<?php echo esc_url(add_query_arg(array_merge($lvl_base, ['lvl' => 'warning']), admin_url('admin.php'))); ?>"
+                               style="text-decoration: none; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; background: <?php echo $nivel === 'warning' ? '#d97706' : '#fef3c7'; ?>; color: <?php echo $nivel === 'warning' ? '#fff' : '#b45309'; ?>; border: 1px solid #fcd34d;">
+                                ⚠️ Avisos: <?php echo number_format_i18n($level_counts['warning']); ?>
+                            </a>
+                            <a href="<?php echo esc_url(add_query_arg(array_merge($lvl_base, ['lvl' => 'info']), admin_url('admin.php'))); ?>"
+                               style="text-decoration: none; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; background: <?php echo $nivel === 'info' ? '#0284c7' : '#e0f2fe'; ?>; color: <?php echo $nivel === 'info' ? '#fff' : '#0369a1'; ?>; border: 1px solid #7dd3fc;">
+                                ℹ️ Info: <?php echo number_format_i18n($level_counts['info']); ?>
+                            </a>
+                        </div>
+                    </div>
+
                     <div class="li-filter-row" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                         <div style="position: relative; flex: 1; min-width: 240px; max-width: 380px;">
                             <span class="dashicons dashicons-search" style="position: absolute; left: 8px; top: 50%; transform: translateY(-50%); color: #94a3b8; font-size: 16px;"></span>
@@ -150,7 +339,7 @@ class LogsController {
                         <button type="submit" class="button button-primary" style="height: 32px; display: inline-flex; align-items: center; gap: 4px;">
                             <span class="dashicons dashicons-filter" style="font-size: 15px; width: 15px; height: 15px;"></span> Filtrar Logs
                         </button>
-                        <?php if (!empty($categoria) || !empty($nivel) || !empty($search) || !empty($lead_id)): ?>
+                        <?php if (!empty($categoria) || !empty($nivel) || !empty($search) || !empty($lead_id) || !empty($periodo)): ?>
                             <a href="<?php echo esc_url(admin_url('admin.php?page=lead-intelligence-logs')); ?>" class="button" style="height: 32px; line-height: 30px;">Limpar</a>
                         <?php endif; ?>
                     </div>
@@ -246,18 +435,32 @@ class LogsController {
             <!-- PAGINAÇÃO -->
             <?php if ($total_pages > 1): ?>
                 <div class="li-pagination">
-                    <span>Página <?php echo $page; ?> de <?php echo $total_pages; ?> (<?php echo $total; ?> registros)</span>
+                    <span>Página <?php echo $page; ?> de <?php echo $total_pages; ?> (<?php echo number_format_i18n($total); ?> registros)</span>
                     <div class="li-pagination-links">
-                        <?php for ($i = 1; $i <= $total_pages; $i++): ?>
-                            <?php 
-                            $pag_args = ['paged' => $i, 'cat' => $categoria, 'lvl' => $nivel];
-                            if (!empty($search)) $pag_args['s'] = $search;
-                            if (!empty($lead_id)) $pag_args['lead_id'] = $lead_id;
-                            ?>
-                            <a href="<?php echo esc_url(add_query_arg($pag_args)); ?>" class="button <?php echo ($i === $page) ? 'button-primary' : ''; ?>">
+                        <?php
+                        $pag_base = ['cat' => $categoria, 'lvl' => $nivel];
+                        if (!empty($search)) $pag_base['s'] = $search;
+                        if (!empty($lead_id)) $pag_base['lead_id'] = $lead_id;
+                        if (!empty($periodo)) $pag_base['periodo'] = $periodo;
+                        if ($periodo === 'custom') {
+                            if (!empty($input_from)) $pag_base['from'] = $input_from;
+                            if (!empty($input_to))   $pag_base['to']   = $input_to;
+                        }
+                        $window_start = max(1, $page - 3);
+                        $window_end   = min($total_pages, $page + 3);
+                        if ($window_start > 1): ?>
+                            <a href="<?php echo esc_url(add_query_arg(array_merge($pag_base, ['paged' => 1]))); ?>" class="button">1</a>
+                            <?php if ($window_start > 2): ?><span style="padding: 0 4px; color: #94a3b8;">...</span><?php endif; ?>
+                        <?php endif; ?>
+                        <?php for ($i = $window_start; $i <= $window_end; $i++): ?>
+                            <a href="<?php echo esc_url(add_query_arg(array_merge($pag_base, ['paged' => $i]))); ?>" class="button <?php echo ($i === $page) ? 'button-primary' : ''; ?>">
                                 <?php echo $i; ?>
                             </a>
                         <?php endfor; ?>
+                        <?php if ($window_end < $total_pages): ?>
+                            <?php if ($window_end < $total_pages - 1): ?><span style="padding: 0 4px; color: #94a3b8;">...</span><?php endif; ?>
+                            <a href="<?php echo esc_url(add_query_arg(array_merge($pag_base, ['paged' => $total_pages]))); ?>" class="button"><?php echo $total_pages; ?></a>
+                        <?php endif; ?>
                     </div>
                 </div>
             <?php endif; ?>
@@ -413,6 +616,36 @@ class LogsController {
             </script>
 
         <script>
+        function liCopyFilteredLogs(btn) {
+            var el = document.getElementById('li-filtered-logs-export');
+            if (!el) return;
+            var text = el.value || '';
+            var oldHtml = btn.innerHTML;
+            function markCopied() {
+                btn.innerHTML = '✅ Logs Copiados! Cole no Chat (Ctrl+V)';
+                setTimeout(function() { btn.innerHTML = oldHtml; }, 3500);
+            }
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(markCopied).catch(function() {
+                    var ta = document.createElement('textarea');
+                    ta.value = text;
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(ta);
+                    markCopied();
+                });
+            } else {
+                var ta = document.createElement('textarea');
+                ta.value = text;
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+                markCopied();
+            }
+        }
+
         function liCopyDiagnostic(btn) {
             var oldHtml = btn.innerHTML;
             btn.innerHTML = '<span class="dashicons dashicons-update" style="animation: rotation 2s infinite linear; font-size:17px; width:17px; height:17px;"></span> Coletando dados da Caixa-Preta...';
